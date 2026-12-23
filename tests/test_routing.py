@@ -1,6 +1,7 @@
 import pytest
 
-from btspeaker.routing import Output, Router, bus_from_path, choose
+from btspeaker.routing import Output, Router, choose, detect_bus
+from btspeaker.system import windows_problem
 
 SPEAKERS = Output("spk", "Speakers", 1, "INTELAUDIO")
 JACK = Output("jack", "Headphones", 3, "INTELAUDIO")
@@ -89,14 +90,37 @@ def test_failed_switch_is_retried():
     assert r.update() and audio.default == "jack"
 
 
-@pytest.mark.parametrize("path,bus", [
-    (r"{1}.BTHENUM\{0000110B-0000-1000-8000-00805F9B34FB}_VID&000103E0", "BTHENUM"),
-    (r"{1}.BTHENUM\{0000111E-0000-1000-8000-00805F9B34FB}_HCIBYPASS", "BTHHFENUM"),
-    (r"{1}.INTELAUDIO\FUNC_01&VEN_10EC", "INTELAUDIO"),
-    ("", ""),
+@pytest.mark.parametrize("bus,path,expected", [
+    ("INTELAUDIO", r"{1}.BTHENUM\{0000110B-0000-1000-8000-00805F9B34FB}_VID", "BTHENUM"),
+    ("INTELAUDIO", r"{1}.BTHENUM\{0000111E-0000-1000-8000-00805F9B34FB}_X", "BTHHFENUM"),
+    ("ACPAUDIO", r"{2}.\\?\bthenum#{0000110b-0000-1000-8000-00805f9b34fb}", "BTHENUM"),
+    ("BTHHFENUM", r"{1}.BTHHFENUM\BTHHFPAUDIO\8&1", "BTHHFENUM"),
+    ("VENDOR", r"{1}.USB\VID_1234&PID_5678&MI_00\7&1", "USB"),
+    ("INTELAUDIO", r"{1}.INTELAUDIO\FUNC_01&VEN_10EC", "INTELAUDIO"),
+    ("HDAUDIO", r"{1}.HDAUDIO\FUNC_01&VEN_14F1", "HDAUDIO"),
 ])
-def test_bus_from_path(path, bus):
-    assert bus_from_path(path) == bus
+def test_detect_bus(bus, path, expected):
+    assert detect_bus(bus, [path, 5, None]) == expected
+
+
+@pytest.mark.parametrize("bus", ["HDAUDIO", "INTELAUDIO", "ACPAUDIO", "QCAUDIO", ""])
+def test_built_in_speakers_work_on_any_bus(bus):
+    speakers = Output("s", "Speakers", 1, bus)
+    assert choose([speakers, MONITOR]) == speakers
+
+
+def test_virtual_outputs_are_never_chosen():
+    virtual = Output("v", "A virtual cable", 1, "ROOT")
+    assert choose([virtual, SPEAKERS]) == SPEAKERS
+
+
+def test_bluetooth_output_of_unknown_type_is_external():
+    unknown = Output("bt", "Soundbar", 10, "BTHENUM")
+    assert choose([SPEAKERS, unknown], current_id="spk") == unknown
+
+
+def test_old_windows_is_rejected():
+    assert windows_problem(18363) and windows_problem(19041) is None
 
 
 def test_bluetooth_speaker_beats_current_laptop_speakers():

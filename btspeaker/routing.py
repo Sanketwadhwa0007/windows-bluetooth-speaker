@@ -1,10 +1,12 @@
 """Decides which audio output to use. No Windows calls, so it is easy to test."""
+import re
 from dataclasses import dataclass
 
 # Windows EndpointFormFactor values
 SPEAKERS, LINE_LEVEL, HEADPHONES, HEADSET, SPDIF, DISPLAY = 1, 2, 3, 5, 8, 9
 
 EXTERNAL_BUSES = {"USB", "BTHENUM"}
+VIRTUAL_BUSES = {"ROOT", "SWD"}  # software outputs such as virtual cables
 HANDS_FREE_BUS = "BTHHFENUM"  # mono, call-quality Bluetooth
 
 
@@ -16,27 +18,36 @@ class Output:
     bus: str = ""
 
 
-def bus_from_path(path):
-    """Get the bus from a device path such as "{1}.BTHENUM\\{0000110B-...}_VID...".
+def detect_bus(bus, properties):
+    """Work out how an output is really attached.
 
-    Bluetooth calls (profile 111E) are reported as HANDS_FREE_BUS.
+    Many vendors' audio drivers make Bluetooth or USB outputs look built in, each in
+    their own way, but the real device path still appears among the properties.
     """
-    path = path.upper().partition("}.")[2]
-    if path.startswith("BTHENUM\\{0000111E-"):
+    text = "\n".join(p for p in properties if isinstance(p, str)).upper()
+    # 111E and 1108 are the Bluetooth call profiles.
+    if re.search(r"\bBTHHFENUM[\\#]|\bBTHENUM[\\#]\{0000(111E|1108)-", text):
         return HANDS_FREE_BUS
-    return path.partition("\\")[0]
+    if re.search(r"\bBTH[A-Z]*[\\#]", text):
+        return "BTHENUM"
+    if re.search(r"\bUSB[\\#]VID_", text):
+        return "USB"
+    return bus.upper()
 
 
 def rank(output, include_displays=False):
     """Lower is better; None means never select it automatically."""
-    if output.bus.upper() == HANDS_FREE_BUS:
+    bus = output.bus.upper()
+    if bus == HANDS_FREE_BUS or bus in VIRTUAL_BUSES:
         return None
     if output.form_factor in (HEADPHONES, HEADSET):
         return 0
     if output.form_factor in (LINE_LEVEL, SPDIF):
         return 1
+    if bus in EXTERNAL_BUSES and output.form_factor != DISPLAY:
+        return 1  # some drivers don't say what kind of output it is
     if output.form_factor == SPEAKERS:
-        return 1 if output.bus.upper() in EXTERNAL_BUSES else 3
+        return 3
     if output.form_factor == DISPLAY and include_displays:
         return 2
     return None
@@ -77,7 +88,7 @@ class Router:
         # Recorded last, so a failed switch is retried on the next update.
         self._seen = ids
         self.log(f"[audio] Playing through: {best.name}" if best
-                 else "[audio] No suitable output found")
+                 else "[audio] Leaving the output as Windows has it")
         return switched
 
     def restore(self):
